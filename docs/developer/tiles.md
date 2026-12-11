@@ -98,22 +98,26 @@ The data files are not in Git. Scripts in `scripts/reference_layers/` rebuild th
 | Script | Does |
 |---|---|
 | `load_ramsar.sh` | Loads Ramsar into PostGIS |
-| `build_pmtiles.sh` | Builds the PMTiles files with Tippecanoe: the layers and their heatmap tilesets |
-| `fetch_gbif.py` | Downloads the threatened species records from the GBIF search API |
+| `build.sh` | Runs the recipes in Docker, for all layers or the ones you name |
+| `recipes/<name>.py` | One recipe per source: check the source files against their pinned SHA-256, clean them, then tile them. Writes the PMTiles file, the heatmap tileset if the layer has one, and a JSON file with counts, sizes and licence |
 | `upload_pmtiles.sh` | Uploads them to the `reference-tiles` bucket |
+
+`catalog_seed.yaml` is the manifest. It has one entry per layer: the source (publisher, URL, version, fetch date, checksums, licence), the descriptor, the default style and the build settings. The API and the recipes both read it. `source_inventory.yaml` lists candidate sources that are not built yet.
+
+GADM, HydroRIVERS, MRDS and Kontur files are downloaded when they are missing. The pinned versions of the other sources cannot be downloaded again, so keep a backup of those files.
 
 The README there lists each dataset's source. Licences are in [Data sources and licences](../reference/data-sources.md).
 
 ### Adding a layer
 
 1. **Small layer:** load it into a table in the `reference` schema with a GiST index, and add an MVT function for Martin.
-2. **Large layer:** build a PMTiles file with Tippecanoe and upload it to `reference-tiles`.
-3. Add the layer name to the `REFERENCE_LAYERS` allowlist in `app/api/v1/endpoints/reference_layers.py`, an entry in `LAYER_META` in `app/services/reference_layer_meta.py`, and the source in `infra/docker/martin/config.yaml`. Restart Martin after uploading a new file.
+2. **Large layer:** write a `recipes/<name>.py`, build the PMTiles file with `build.sh <name>` and upload it to `reference-tiles`.
+3. Add the layer's entry to `catalog_seed.yaml`, which is also the allowlist, and its source to `infra/docker/martin/config.yaml`. Restart Martin after uploading a new file.
 4. Add the source and licence to the scripts README and to [Data sources and licences](../reference/data-sources.md).
 
 ## Layer descriptors and styles
 
-Each reference layer has a descriptor in `app/services/reference_layer_meta.py` (`LAYER_META`): the geometry type, the attributes in its tiles (name, label, kind, unit) and which numeric attribute can weight a heatmap. `GET /api/v1/reference-layers` returns it with the layer, so the UI reads the descriptor and never hard codes field names. A layer with new fields needs one entry there and no UI change.
+Each reference layer has a descriptor and a default style in `scripts/reference_layers/catalog_seed.yaml`. The descriptor holds the geometry type, the attributes in its tiles (name, label, kind, unit) and which numeric attribute can weight a heatmap. `GET /api/v1/reference-layers` returns it with the layer, so the UI reads both and never hard codes field names or colours. A layer with new fields needs one entry there and no UI change.
 
 Users can override how a layer looks. The overrides are stored per organization in `reference_layer_styles` (migration 076), with row-level security like other organization tables:
 
@@ -129,9 +133,9 @@ A style can set `colour` (`#rrggbb`), `opacity` (0 to 1), `mode` (`boxes` or `he
 
 ## Heatmap tiles
 
-Drawing thousands of overlapping polygons is what makes dense layers heavy. A heatmap needs points, so for the two mining layers the build script makes a second tileset per layer: one point per polygon, placed inside it.
+Drawing thousands of overlapping polygons is what makes dense layers heavy. A heatmap needs points, so for the two mining layers the recipe makes a second tileset per layer: one point per polygon, placed inside it.
 
-- `raisg_mining_density`, `gfw_mining_density`, `population_density` and `species_density` are built by `build_pmtiles.sh <name>`, after their layers have been converted.
+- `raisg_mining_density`, `gfw_mining_density`, `population_density` and `species_density` are built by the recipe of their layer.
 - Each point carries `w`, the weight: the area in hectares for RAISG, the number of people for population, and 1 for GFW and species.
 - Tippecanoe clusters points closer than 10 pixels (`--cluster-distance=10`) and adds up `w`; each cluster also gets a `point_count`. At zoom 12 every polygon is its own point.
 - These tilesets are served through the same route as the layers (`/reference-layers/raisg_mining_density/tiles/...`) but are not listed on their own. The layer list shows a `density_tile_url` on the layer that owns them, or `null` if the tileset has not been built.
@@ -164,12 +168,12 @@ This path suits layers of up to tens of thousands of features, because tiles are
 
 ## OpenStreetMap roads
 
-`build_pmtiles.sh osm_roads` builds the roads layer from the Geofabrik shapefile packages (`SRC/osm_roads/<country>-latest-free.shp.zip`, nine countries). Footpaths, steps, service roads and residential streets are left out. What stays is motorway, trunk, primary, secondary, tertiary, unclassified roads and tracks. Tippecanoe gates the classes by zoom: main roads from zoom 4, secondary from 6, tertiary from 8, unclassified from 9 and tracks from 10.
+`build.sh osm_roads` builds the roads layer from the Geofabrik shapefile packages (`SRC/osm_roads/<country>-latest-free.shp.zip`, nine countries). Footpaths, steps, service roads and residential streets are left out. What stays is motorway, trunk, primary, secondary, tertiary, unclassified roads and tracks. Tippecanoe gates the classes by zoom: main roads from zoom 4, secondary from 6, tertiary from 8, unclassified from 9 and tracks from 10.
 
 ## Boundaries, population and species
 
 | Layer | Build | Notes |
 |---|---|---|
-| `gadm` | `build_pmtiles.sh gadm` | GADM 4.1 is one world layer at the finest level. The script unzips it into `WORK` and dissolves it with `ST_Union` to level 1 and level 2 for the nine countries, then keeps the boundary lines (`ST_Boundary`). Lines, not polygons: an outline drawn from polygons also strokes the edges where each tile clips them. Attribute `level` gates the zoom: level 1 from zoom 0, level 2 from zoom 6. |
-| `population`, `population_density` | `build_pmtiles.sh population population_density` | Kontur 400 m H3 hexagons from `SRC/kontur_population/*.gpkg.gz`, read through `/vsigzip`. Hexagons from zoom 10, heatmap below, weighted by `population`. |
-| `species`, `species_density` | `python scripts/reference_layers/fetch_gbif.py SRC/gbif_threatened`, then `build_pmtiles.sh species species_density` | GBIF records of IUCN CR and EN species since 2000. The search API stops at 100,000 records per query, so the script runs one query per country. For VU as well, or a citable DOI, use the GBIF download API with an account. |
+| `gadm` | `build.sh gadm` | GADM 4.1 is one world layer at the finest level. The recipe unzips it into `WORK` and dissolves it with `ST_Union` to level 1 and level 2 for the nine countries, then keeps the boundary lines (`ST_Boundary`). Lines, not polygons: an outline drawn from polygons also strokes the edges where each tile clips them. Attribute `level` gates the zoom: level 1 from zoom 0, level 2 from zoom 6. |
+| `population`, `population_density` | `build.sh population` | Kontur 400 m H3 hexagons from `SRC/kontur_population/*.gpkg.gz`, read through `/vsigzip`. Hexagons from zoom 10, heatmap below, weighted by `population`. |
+| `species`, `species_density` | `build.sh species` (with `SNAPSHOT=1` to take a new snapshot from GBIF) | GBIF records of IUCN CR and EN species since 2000. The search API stops at 100,000 records per query, so the recipe runs one query per country and year. For VU as well, or a citable DOI, use the GBIF download API with an account. |
