@@ -2,6 +2,14 @@
 
 Notable changes to GeoTALOS and these docs, newest first. Pull request numbers refer to [GeoTalosProd](https://github.com/spygaurad/GeoTalosProd) (backend) and [GeoTalosUI](https://github.com/spygaurad/GeoTalosUI) (frontend).
 
+## December 2026
+
+**Reference layer manifest and recipes** (backend and UI, not merged yet)
+
+- One manifest, `catalog_seed.yaml`, records the source, licence, checksums, descriptor, default style and build settings of every reference layer. The API reads the layers from it and the map takes its default colours from the API.
+- One recipe per source replaces `build_pmtiles.sh` and `fetch_gbif.py`. The recipes run in Docker.
+- A source inventory lists 20 candidates for deforestation, fire, urban and water monitoring.
+
 ## November 2026
 
 **Vector layers: heatmaps, styles and uploads** (backend and UI, in review)
